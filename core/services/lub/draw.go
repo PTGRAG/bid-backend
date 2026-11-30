@@ -24,6 +24,11 @@ func (s *Service) ExecuteDraw(ctx context.Context, auctionID uuid.UUID, trigger 
 		return nil, err
 	}
 
+	// Once cancelled, always cancelled: a status edited back by hand must never produce a winner.
+	if a.CancelledAt != nil {
+		return nil, domain.NewAppError(422, "Cannot execute draw on an auction that was cancelled", nil)
+	}
+
 	switch a.Status {
 	case domain.AuctionStatusActive, domain.AuctionStatusPostponed, domain.AuctionStatusClosed:
 		// allowed
@@ -132,8 +137,16 @@ func (s *Service) ProcessDueAuctions(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, a := range auctions {
+	for i := range auctions {
+		a := &auctions[i]
 		aid := a.ID
+		if reason := s.autoDrawBlocked(a); reason != "" {
+			s.alertAdminOnce(ctx, "draw-skipped:"+aid.String(), "auction.draw.auto_skipped", aid.String(),
+				fmt.Sprintf("status=%s reason=%s", a.Status, reason),
+				fmt.Sprintf("Draw NOT run automatically\nauction: %s (%s)\nstatus: %s\nreason: %s\nNo winner was picked and nobody was messaged. If this auction should really be drawn, run the draw from the staff dashboard; otherwise set it back to cancelled or give it a new close time.",
+					a.Title, aid.String(), a.Status, reason))
+			continue
+		}
 		if _, err := s.ExecuteDraw(ctx, aid, "scheduled", uuid.Nil); err != nil {
 			s.logAudit(uuid.Nil, "auction.draw.auto_error",
 				"auction", aid.String(), err.Error())

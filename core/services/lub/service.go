@@ -2,6 +2,7 @@ package lub
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/bid-hub/admin-backend/core/domain"
@@ -25,6 +26,10 @@ type Service struct {
 	contacts       ParticipantContactLookup
 	freeBids       ports.FreeBidRepository // near-miss free bids (optional; see near_miss.go)
 	now            func() time.Time        // tests override the clock
+
+	// alerted remembers staff alerts already sent by the scheduler (per process), so a skipped
+	// auction or offer raises one alert instead of one a minute.
+	alerted sync.Map
 }
 
 // LUBNotificationProvider is the subset of notification methods LUB triggers.

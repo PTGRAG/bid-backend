@@ -201,6 +201,12 @@ func (s *Service) RequirePayableOffer(auctionID uuid.UUID, participantID string)
 	if !offer.CanPayAt(s.clock()) {
 		return nil, domain.NewAppError(422, "The payment deadline for this win has passed", nil)
 	}
+	// Don't take money for a win staff have put on hold (see processOpenOffer).
+	if a, aErr := s.auctionRepo.GetByID(auctionID); aErr != nil {
+		return nil, aErr
+	} else if a.Status != domain.AuctionStatusExecuted || a.CancelledAt != nil {
+		return nil, domain.NewAppError(422, "This win is on hold. Please contact Carra Market support.", nil)
+	}
 	return offer, nil
 }
 
@@ -276,6 +282,21 @@ func (s *Service) processOpenOffer(ctx context.Context, offer *domain.WinnerOffe
 	a, err := s.auctionRepo.GetByID(offer.AuctionID)
 	if err != nil {
 		return err
+	}
+
+	// An open offer only makes sense on an executed, never-cancelled auction. If the auction was
+	// cancelled or edited by hand since the draw, send nothing (no reminders, no passing the prize
+	// on) and ask staff to sort it out.
+	if a.Status != domain.AuctionStatusExecuted || a.CancelledAt != nil {
+		state := string(a.Status)
+		if a.CancelledAt != nil && a.Status != domain.AuctionStatusCancelled {
+			state += " (it was cancelled before)"
+		}
+		s.alertAdminOnce(ctx, "offer-held:"+offer.ID.String(), "auction.winner_offer.held", a.ID.String(),
+			fmt.Sprintf("offer=%s participant=%s auction_status=%s cancelled=%t", offer.ID, offer.ParticipantID, a.Status, a.CancelledAt != nil),
+			fmt.Sprintf("Winner payment offer on hold: the auction is %s\nauction: %s (%s)\nwinner: %s\nNo reminders will be sent and the prize will not pass on. Remove the offer if the draw was a mistake.",
+				state, a.Title, a.ID.String(), s.describeParticipant(offer.ParticipantID)))
+		return nil
 	}
 
 	if now.Before(offer.DueAt) {

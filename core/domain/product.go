@@ -52,6 +52,9 @@ type Auction struct {
 	StartAt    *time.Time `gorm:"column:start_at"                                                          json:"startAt,omitempty"`
 	CloseAt    *time.Time `gorm:"column:close_at;index:idx_auctions_due_close,priority:2"                  json:"closeAt,omitempty"`
 	ExecutedAt *time.Time `gorm:"column:executed_at"                                                       json:"executedAt,omitempty"`
+	// CancelledAt is set by a database trigger the first time the auction is cancelled and is
+	// never cleared, even if someone edits status by hand. A cancelled auction is never drawn.
+	CancelledAt *time.Time `gorm:"column:cancelled_at" json:"cancelledAt,omitempty"`
 
 	// Winner Reference (set after ExecuteDraw)
 	WinnerBidID         *uuid.UUID `gorm:"type:uuid;index:idx_auctions_winner_bid"         json:"winnerBidId,omitempty"`
