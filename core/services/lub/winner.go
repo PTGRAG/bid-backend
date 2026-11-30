@@ -227,6 +227,16 @@ func (s *Service) MarkWinnerOfferPaid(ctx context.Context, offerID uuid.UUID, tx
 	if err != nil {
 		return false, err
 	}
+	if !ok {
+		// The webhook and the return page can confirm the same payment at the same moment: the
+		// other one recorded it first. That is a success, not a payment to refund.
+		if cur, gErr := s.winnerOffers.GetByID(offerID); gErr == nil && cur != nil {
+			if cur.Status == domain.WinnerOfferPaid && cur.PaymentTxRef == txRef {
+				return true, nil
+			}
+			offer = cur
+		}
+	}
 	title := ""
 	if a, aErr := s.auctionRepo.GetByID(offer.AuctionID); aErr == nil && a != nil {
 		title = a.Title
@@ -235,7 +245,7 @@ func (s *Service) MarkWinnerOfferPaid(ctx context.Context, offerID uuid.UUID, tx
 		s.logAudit(uuid.Nil, "auction.winner_offer.late_payment", "auction", offer.AuctionID.String(),
 			fmt.Sprintf("offer=%s tx_ref=%s status=%s", offerID, txRef, offer.Status))
 		s.alertAdmin(ctx, fmt.Sprintf(
-			"⚠️ Winner payment received for an offer that is no longer open (%s). Refund needed.\nauction: %s (%s)\nparticipant: %s\namount: %s ETB\ntx_ref: %s",
+			"⚠️ Winner payment received for an offer that is no longer open (%s). Refund needed: Staff > Payments (Needs refund).\nauction: %s (%s)\nparticipant: %s\namount: %s ETB\ntx_ref: %s",
 			offer.Status, title, offer.AuctionID.String(), s.describeParticipant(offer.ParticipantID), amount.String(), txRef,
 		))
 		return false, nil

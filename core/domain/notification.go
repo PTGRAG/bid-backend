@@ -49,6 +49,7 @@ const (
 	NotificationTypePaymentSuccess         = "payment_success"
 	NotificationTypePaymentFailed          = "payment_failed"
 	NotificationTypeRefundCompleted        = "refund_completed"
+	NotificationTypePaymentRefundDue       = "payment_refund_due" // money taken, nothing given: refund coming
 	NotificationTypeLegalDocumentUpdated   = "legal_document_updated"
 )
 

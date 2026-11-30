@@ -756,6 +756,17 @@ func (h *AuctionHandler) PayWinningBid(c fiber.Ctx) error {
 		return mapLUBError(c, err)
 	}
 
+	// A checkout started a moment ago is handed out again, so two clicks cannot mean two payments.
+	if checkoutURL, prevRef, ok := h.chapaPaymentSvc.OpenWinnerCheckout(c.Context(), offer.ID); ok {
+		return response.Success(c, fiber.StatusOK, "Chapa checkout initialized", fiber.Map{
+			"checkoutUrl": checkoutURL,
+			"txRef":       prevRef,
+			"amount":      offer.BidValue,
+			"dueAt":       offer.DueAt,
+			"auction":     a.Title,
+		})
+	}
+
 	txRef := "W-" + strings.ReplaceAll(uuid.New().String(), "-", "")[:20]
 	if err := h.chapaPaymentSvc.CreateWinnerPendingPayment(c.Context(), txRef, offer); err != nil {
 		return response.Error(c, fiber.StatusInternalServerError, "Failed to create pending payment", err)
@@ -814,6 +825,7 @@ func (h *AuctionHandler) PayWinningBid(c fiber.Ctx) error {
 	if err != nil {
 		return response.Error(c, fiber.StatusBadGateway, "Could not start the payment. Please try again.", err)
 	}
+	h.chapaPaymentSvc.RememberCheckoutURL(c.Context(), txRef, initResp.CheckoutURL)
 	return response.Success(c, fiber.StatusOK, "Chapa checkout initialized", fiber.Map{
 		"checkoutUrl": initResp.CheckoutURL,
 		"txRef":       initResp.TxRef,

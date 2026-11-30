@@ -263,23 +263,26 @@ func (s *Service) resolveBidValues(ctx context.Context, txRef string, snap *Veri
 	return nil
 }
 
-func (s *Service) placePendingBidsIfNeeded(ctx context.Context, txRef string, auctionID uuid.UUID, participantID string, snap *VerifiedSnapshot) {
+// placePendingBidsIfNeeded places the bid pack a payment paid for. It reports how many bids were
+// placed (or were already there) and how many could not be placed; both are 0 when there was
+// nothing to do.
+func (s *Service) placePendingBidsIfNeeded(ctx context.Context, txRef string, auctionID uuid.UUID, participantID string, snap *VerifiedSnapshot) (placed, failed int) {
 	if _, alreadyPlaced := s.placedTxBids.Load(txRef); alreadyPlaced {
-		return
+		return 0, 0
 	}
 	bids := s.resolveBidValues(ctx, txRef, snap)
 	if len(bids) == 0 {
 		s.log.Warn("chapa_no_bid_values_to_place", "tx_ref", txRef, "auction_id", auctionID.String(), "user_id", participantID)
-		return
+		return 0, 0
 	}
-	placed := 0
 	for _, bidVal := range bids {
 		if _, err := s.lubSvc.PlaceBid(ctx, auctionID, participantID, bidVal); err != nil {
-			if errors.Is(err, domain.ErrConflict) {
+			if isDuplicateBid(err) {
 				s.log.Info("chapa_pack_bid_duplicate_skipped", "tx_ref", txRef, "bid_value", bidVal.String())
 				placed++
 				continue
 			}
+			failed++
 			s.log.Warn("chapa_pack_bid_place_failed", "tx_ref", txRef, "auction_id", auctionID.String(), "user_id", participantID, "bid_value", bidVal.String(), "error", err)
 			continue
 		}
@@ -290,6 +293,35 @@ func (s *Service) placePendingBidsIfNeeded(ctx context.Context, txRef string, au
 		s.placedTxBids.Store(txRef, true)
 		s.pendingBids.Delete(txRef)
 	}
+	return placed, failed
+}
+
+// isDuplicateBid reports the "you already have a bid with that value" answer, which means the
+// bid from this payment is already placed (a retry or a second delivery).
+func isDuplicateBid(err error) bool {
+	if errors.Is(err, domain.ErrConflict) {
+		return true
+	}
+	var appErr *domain.AppError
+	return errors.As(err, &appErr) && appErr.Code == 409
+}
+
+// settleBids places a payment's bid pack and, when none of its bids could be placed (the auction
+// stopped taking bids while the customer was paying), flags the payment for a refund. It reports
+// whether the payment was flagged.
+func (s *Service) settleBids(ctx context.Context, p *domain.Payment, auctionID, userID uuid.UUID, snap *VerifiedSnapshot) bool {
+	placed, failed := s.placePendingBidsIfNeeded(ctx, p.TxRef, auctionID, userID.String(), snap)
+	switch {
+	case failed > 0 && placed == 0:
+		s.refundDue(ctx, p.TxRef, userID, auctionID, p.Amount, RefundDueTicketNotAdded,
+			fmt.Sprintf("none of the %d bids could be placed (bidding closed)", failed), true)
+		return true
+	case failed > 0:
+		s.alertAdmin(ctx, fmt.Sprintf(
+			"Some bids of a paid checkout were not placed. Check whether a part refund is due.\ntx_ref: %s\nauction: %s (%s)\nuser: %s\nplaced: %d, not placed: %d",
+			p.TxRef, s.auctionTitle(auctionID), auctionID.String(), userID.String(), placed, failed))
+	}
+	return false
 }
 
 // IsChapaStatusInFlight reports whether a Chapa transaction status means "not finished yet"
@@ -440,7 +472,9 @@ func (s *Service) ProcessVerified(ctx context.Context, snap *VerifiedSnapshot) e
 func (s *Service) fulfillEntry(ctx context.Context, p *domain.Payment, auctionID, userID uuid.UUID, pricePaid domain.Money, waived bool, snap *VerifiedSnapshot) error {
 	txRef := p.TxRef
 	if existingPart, err := s.lubSvc.GetParticipation(auctionID, userID.String()); err == nil && existingPart != nil && existingPart.Status == domain.ParticipationStatusActive {
-		s.placePendingBidsIfNeeded(ctx, txRef, auctionID, userID.String(), snap)
+		if s.settleBids(ctx, p, auctionID, userID, snap) {
+			return nil
+		}
 		if err := s.repo.MarkProcessed(ctx, txRef); err != nil {
 			s.log.Error("chapa_mark_processed_failed", "tx_ref", txRef, "error", err)
 		}
@@ -455,7 +489,9 @@ func (s *Service) fulfillEntry(ctx context.Context, p *domain.Payment, auctionID
 	part, err := record(ctx, auctionID, userID.String(), txRef, pricePaid)
 	if err != nil {
 		if errors.Is(err, domain.ErrConflict) {
-			s.placePendingBidsIfNeeded(ctx, txRef, auctionID, userID.String(), snap)
+			if s.settleBids(ctx, p, auctionID, userID, snap) {
+				return nil
+			}
 			if err := s.repo.MarkProcessed(ctx, txRef); err != nil {
 				s.log.Error("chapa_mark_processed_after_conflict_failed", "tx_ref", txRef, "error", err)
 			}
@@ -472,13 +508,11 @@ func (s *Service) fulfillEntry(ctx context.Context, p *domain.Payment, auctionID
 			))
 			return ErrFulfillmentDeferred
 		} else {
+			// Money was taken but no ticket can be issued (the auction stopped selling while the
+			// customer was paying): flag it for a refund and tell the customer, never "payment failed".
 			s.log.Warn("chapa_participation_record_failed_no_retry", "tx_ref", txRef, "auction_id", auctionID.String(), "user_id", userID.String(), "error", err)
 			s.capturePaymentIssue(txRef, "fulfillment_failed", err)
-			s.notifyBuyerAndAdminFailure(ctx, txRef, userID.String(), auctionID,
-				"payment captured but ticket fulfillment failed: "+domain.FormatErrorDetail(err))
-			if mErr := s.repo.MarkProcessed(ctx, txRef); mErr != nil {
-				s.log.Error("chapa_mark_processed_failed_after_non_retryable", "tx_ref", txRef, "error", mErr)
-			}
+			s.refundDue(ctx, txRef, userID, auctionID, p.Amount, RefundDueTicketNotAdded, domain.FormatErrorDetail(err), true)
 			return nil
 		}
 	}
@@ -488,7 +522,9 @@ func (s *Service) fulfillEntry(ctx context.Context, p *domain.Payment, auctionID
 		_ = s.repo.Upsert(ctx, p)
 	}
 
-	s.placePendingBidsIfNeeded(ctx, txRef, auctionID, userID.String(), snap)
+	if s.settleBids(ctx, p, auctionID, userID, snap) {
+		return nil
+	}
 	s.notifyBuyerAndAdminSuccess(ctx, txRef, userID.String(), auctionID, pricePaid)
 	if s.metrics != nil {
 		s.metrics.RecordParticipation(pricePaid.Float64())
@@ -548,7 +584,9 @@ func (s *Service) tryFulfillPayment(ctx context.Context, p *domain.Payment) bool
 		return s.fulfillWinner(ctx, p)
 	}
 	if existingPart, err := s.lubSvc.GetParticipation(*p.AuctionID, p.UserID.String()); err == nil && existingPart != nil && existingPart.Status == domain.ParticipationStatusActive {
-		s.placePendingBidsIfNeeded(ctx, txRef, *p.AuctionID, p.UserID.String(), nil)
+		if s.settleBids(ctx, p, *p.AuctionID, *p.UserID, nil) {
+			return true
+		}
 		if err := s.repo.MarkProcessed(ctx, txRef); err != nil {
 			s.log.Error("chapa_retry_mark_processed_failed", "tx_ref", txRef, "error", err)
 			return false
@@ -562,8 +600,9 @@ func (s *Service) tryFulfillPayment(ctx context.Context, p *domain.Payment) bool
 	_, err := record(ctx, *p.AuctionID, p.UserID.String(), txRef, p.Amount)
 	if err != nil {
 		if errors.Is(err, domain.ErrConflict) {
-			s.placePendingBidsIfNeeded(ctx, txRef, *p.AuctionID, p.UserID.String(), nil)
-			_ = s.repo.MarkProcessed(ctx, txRef)
+			if !s.settleBids(ctx, p, *p.AuctionID, *p.UserID, nil) {
+				_ = s.repo.MarkProcessed(ctx, txRef)
+			}
 			return true
 		}
 		_ = s.repo.SetFulfillmentFailure(ctx, txRef, err)
@@ -572,11 +611,13 @@ func (s *Service) tryFulfillPayment(ctx context.Context, p *domain.Payment) bool
 			return false
 		} else {
 			s.log.Warn("chapa_retry_participation_failed_no_retry", "tx_ref", txRef, "error", err)
-			_ = s.repo.MarkProcessed(ctx, txRef)
+			s.refundDue(ctx, txRef, *p.UserID, *p.AuctionID, p.Amount, RefundDueTicketNotAdded, domain.FormatErrorDetail(err), true)
 			return true
 		}
 	}
-	s.placePendingBidsIfNeeded(ctx, txRef, *p.AuctionID, p.UserID.String(), nil)
+	if s.settleBids(ctx, p, *p.AuctionID, *p.UserID, nil) {
+		return true
+	}
 	s.notifyBuyerAndAdminSuccess(ctx, txRef, p.UserID.String(), *p.AuctionID, p.Amount)
 	if err := s.repo.MarkProcessed(ctx, txRef); err != nil {
 		s.log.Error("chapa_retry_mark_processed_failed", "tx_ref", txRef, "error", err)
@@ -606,7 +647,7 @@ func (s *Service) EnsureBidsForPayment(ctx context.Context, txRef string) {
 		return // a winner payment carries no bids
 	}
 	snap := &VerifiedSnapshot{TxRef: txRef}
-	s.placePendingBidsIfNeeded(ctx, txRef, *p.AuctionID, p.UserID.String(), snap)
+	_, _ = s.placePendingBidsIfNeeded(ctx, txRef, *p.AuctionID, p.UserID.String(), snap)
 }
 
 func (s *Service) RetryPaymentByTxRef(ctx context.Context, txRef string) (fulfilled bool, err error) {

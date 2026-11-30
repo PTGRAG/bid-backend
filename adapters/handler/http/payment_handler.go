@@ -40,6 +40,7 @@ func (h *PaymentHandler) List(c fiber.Ctx) error {
 		Status        string `query:"status"`
 		Processed     string `query:"processed"`
 		RetryDisabled string `query:"retryDisabled"`
+		NeedsRefund   string `query:"needsRefund"`
 		Search        string `query:"search"`
 	}
 	_ = c.Bind().Query(&q)
@@ -48,6 +49,7 @@ func (h *PaymentHandler) List(c fiber.Ctx) error {
 		Status:        q.Status,
 		Processed:     q.Processed,
 		RetryDisabled: q.RetryDisabled,
+		NeedsRefund:   q.NeedsRefund,
 		Search:        q.Search,
 		Limit:         limit,
 		Offset:        (page - 1) * limit,
@@ -76,6 +78,7 @@ func (h *PaymentHandler) List(c fiber.Ctx) error {
 			"hasParticipation": p.HasParticipation,
 			"refundStatus":     p.RefundStatus,
 			"purpose":          p.Purpose,
+			"needsRefund":      p.NeedsRefund,
 			"canRefund":        paymentledger.RefundEligible(p),
 		}
 		if p.UserID != nil {

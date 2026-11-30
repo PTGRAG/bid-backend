@@ -176,6 +176,7 @@ func EnsureSafeSchema(db *gorm.DB) {
 		}
 	}
 	ensureReferralSchema(db)
+	ensurePaymentRefundSchema(db)
 }
 
 func Migrate(db *gorm.DB) {

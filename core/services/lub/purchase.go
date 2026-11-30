@@ -308,7 +308,14 @@ func (s *Service) RefundParticipation(ctx context.Context, participationID uuid.
 
 // ---------------------- Bid management ----------------------
 
-// ValidateAuctionAndBid checks that the auction is open for bidding and (if bidValue > 0) the bid value is valid and not a duplicate for this participant.
+// TicketSalesCutoff stops new ticket checkouts this long before an auction closes. A customer who
+// starts paying at the last second would otherwise finish after the close and the draw, be charged
+// and get no ticket.
+const TicketSalesCutoff = 5 * time.Minute
+
+// ValidateAuctionAndBid checks that the auction is open for bidding and still selling tickets, and
+// (if bidValue > 0) the bid value is valid and not a duplicate for this participant. It is the
+// check run before a ticket checkout.
 func (s *Service) ValidateAuctionAndBid(auctionID uuid.UUID, participantID string, bidValue domain.Money) (*domain.Auction, error) {
 	a, err := s.auctionRepo.GetByID(auctionID)
 	if err != nil {
@@ -316,6 +323,10 @@ func (s *Service) ValidateAuctionAndBid(auctionID uuid.UUID, participantID strin
 	}
 	if err := s.validateBiddingOpen(a); err != nil {
 		return nil, err
+	}
+	if a.CloseAt != nil && time.Now().UTC().Add(TicketSalesCutoff).After(*a.CloseAt) {
+		return nil, domain.NewAppError(422, fmt.Sprintf(
+			"Ticket sales close %d minutes before the auction ends", int(TicketSalesCutoff.Minutes())), nil)
 	}
 	if bidValue.IsPositive() {
 		if err := s.validateBidValue(a, bidValue); err != nil {
