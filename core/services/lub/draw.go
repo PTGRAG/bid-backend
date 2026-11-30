@@ -40,6 +40,13 @@ func (s *Service) ExecuteDraw(ctx context.Context, auctionID uuid.UUID, trigger 
 		return nil, domain.NewAppError(422, fmt.Sprintf("Auction status %q does not allow draw execution", a.Status), nil)
 	}
 
+	// While bidding is open a draw would message a winner mid-auction. To end an auction early,
+	// staff close it first (a deliberate second step), then draw.
+	if a.Status != domain.AuctionStatusClosed && a.CloseAt != nil && s.clock().Before(*a.CloseAt) {
+		return nil, domain.NewAppError(422, fmt.Sprintf(
+			"Bidding is still open until %s. Close the auction first to draw early.", formatDue(*a.CloseAt)), nil)
+	}
+
 	winningBid, err := s.bidRepo.FindWinner(auctionID)
 	if err != nil {
 		return nil, fmt.Errorf("draw: find winner: %w", err)

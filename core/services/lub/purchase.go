@@ -133,7 +133,11 @@ func (s *Service) UpdateAuctionWithFreeEntrance(
 	if updates.StartAt != nil {
 		a.StartAt = updates.StartAt
 	}
-	if updates.CloseAt != nil {
+	if updates.CloseAt != nil && closeTimeChanged(a.CloseAt, *updates.CloseAt) {
+		// A close time in the past makes the every-minute job draw the auction at once.
+		if a.Status != domain.AuctionStatusClosed && !updates.CloseAt.After(s.clock()) {
+			return domain.NewAppError(422, "Close time must be in the future", nil)
+		}
 		a.CloseAt = updates.CloseAt
 	}
 	if err := s.auctionRepo.Update(a); err != nil {
@@ -145,6 +149,16 @@ func (s *Service) UpdateAuctionWithFreeEntrance(
 	}
 	s.logAudit(actorID, "auction.updated", "auction", id.String(), detail)
 	return nil
+}
+
+// closeTimeChanged reports whether an edit really moves the close time. The staff form always
+// sends the close time back, rounded to the minute, so a difference under a minute is no change.
+func closeTimeChanged(current *time.Time, next time.Time) bool {
+	if current == nil {
+		return true
+	}
+	d := next.Sub(*current)
+	return d >= time.Minute || d <= -time.Minute
 }
 
 // ActivateAuction transitions an auction from draft → active.
@@ -161,6 +175,10 @@ func (s *Service) ActivateAuction(ctx context.Context, id uuid.UUID, actorID uui
 	}
 	if a.CloseAt == nil {
 		return domain.NewAppError(422, "CloseAt must be set before activating", nil)
+	}
+	if !a.CloseAt.After(s.clock()) {
+		// An old draft would otherwise be drawn by the every-minute job right after going live.
+		return domain.NewAppError(422, "Close time is in the past. Set a new close time before activating.", nil)
 	}
 	if err := s.auctionRepo.UpdateStatus(id, domain.AuctionStatusActive); err != nil {
 		return err
