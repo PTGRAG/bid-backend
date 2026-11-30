@@ -59,7 +59,7 @@ func (s *Service) CreditNearMisses(ctx context.Context, auctionID uuid.UUID, act
 	if err != nil {
 		return nil, err
 	}
-	bids, _, err := s.bidRepo.ListByAuction(auctionID, maxAuctionBids, 0)
+	bids, err := s.bidRepo.ListCountedByAuction(auctionID, maxAuctionBids)
 	if err != nil {
 		return nil, err
 	}

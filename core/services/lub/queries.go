@@ -252,10 +252,12 @@ func (s *Service) GetAuctionAudit(auctionID uuid.UUID) (*domain.AuctionAudit, er
 		return nil, domain.NewAppError(403, "Audit log is published only after the auction round has completed", nil)
 	}
 
-	bids, total, err := s.bidRepo.ListByAuction(auctionID, 10000, 0)
+	// Same bids as the draw: a refunded participant's bids are not part of the results.
+	bids, err := s.bidRepo.ListCountedByAuction(auctionID, 10000)
 	if err != nil {
 		return nil, err
 	}
+	total := int64(len(bids))
 
 	type valGroup struct {
 		bidValue    domain.Money

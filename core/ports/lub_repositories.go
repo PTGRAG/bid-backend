@@ -56,9 +56,12 @@ type BidRepository interface {
 	GetByAuctionAndParticipantAndValue(auctionID uuid.UUID, participantID string, bidValue domain.Money) (*domain.Bid, error)
 	ListByAuctionAndParticipant(auctionID uuid.UUID, participantID string) ([]domain.Bid, error)
 	ListByAuction(auctionID uuid.UUID, limit, offset int) ([]domain.Bid, int64, error)
+	// ListCountedByAuction returns the bids that take part in the draw: bids of participants
+	// whose ticket was refunded are left out.
+	ListCountedByAuction(auctionID uuid.UUID, limit int) ([]domain.Bid, error)
 	FindWinner(auctionID uuid.UUID) (*domain.Bid, error)
-	// FindWinnerExcluding returns the lowest unique bid (uniqueness counted over ALL bids, as
-	// published in the draw results) whose participant is not in excludeParticipantIDs.
+	// FindWinnerExcluding returns the lowest unique bid (uniqueness counted over all counted bids,
+	// as published in the draw results) whose participant is not in excludeParticipantIDs.
 	FindWinnerExcluding(auctionID uuid.UUID, excludeParticipantIDs []string) (*domain.Bid, error)
 	MarkWinner(auctionID uuid.UUID, winnerBidID uuid.UUID) error
 	// MoveWinner clears is_winner on the auction's bids and sets it on newWinnerBidID.

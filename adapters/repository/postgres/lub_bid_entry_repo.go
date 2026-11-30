@@ -71,6 +71,20 @@ func (r *BidRepository) ListByAuction(auctionID uuid.UUID, limit, offset int) ([
 	return bids, total, nil
 }
 
+// countedBid limits auction_bids to bids that take part in the draw. A participant whose ticket was
+// refunded is out of the auction: their bids can't win and don't make other bids non-unique.
+const countedBid = `participant_id NOT IN (
+		SELECT p.participant_id FROM auction_participations p
+		WHERE p.auction_id = auction_bids.auction_id AND p.status = 'refunded')`
+
+// ListCountedByAuction returns the bids that take part in the draw (see countedBid), lowest first.
+func (r *BidRepository) ListCountedByAuction(auctionID uuid.UUID, limit int) ([]domain.Bid, error) {
+	var bids []domain.Bid
+	err := r.db.Where("auction_id = ? AND "+countedBid, auctionID).
+		Order("bid_value ASC, placed_at ASC").Limit(limit).Find(&bids).Error
+	return bids, err
+}
+
 // FindWinner returns the bid with the lowest bid_value placed by exactly one participant.
 func (r *BidRepository) FindWinner(auctionID uuid.UUID) (*domain.Bid, error) {
 	type winnerRow struct {
@@ -82,11 +96,11 @@ func (r *BidRepository) FindWinner(auctionID uuid.UUID) (*domain.Bid, error) {
 	err := r.db.Raw(`
 		SELECT id, participant_id, bid_value
 		FROM auction_bids
-		WHERE auction_id = ?
+		WHERE auction_id = ? AND `+countedBid+`
 		  AND bid_value IN (
 		    SELECT bid_value
 		    FROM auction_bids
-		    WHERE auction_id = ?
+		    WHERE auction_id = ? AND `+countedBid+`
 		    GROUP BY bid_value
 		    HAVING COUNT(DISTINCT participant_id) = 1
 		  )
@@ -103,8 +117,8 @@ func (r *BidRepository) FindWinner(auctionID uuid.UUID) (*domain.Bid, error) {
 }
 
 // FindWinnerExcluding returns the lowest unique bid whose participant is not excluded. Uniqueness
-// is counted over every bid in the auction (the published draw results); excluded participants
-// are only skipped as winners, their bids still make other values non-unique.
+// is counted over every counted bid in the auction (the published draw results); excluded
+// participants are only skipped as winners, their bids still make other values non-unique.
 func (r *BidRepository) FindWinnerExcluding(auctionID uuid.UUID, excludeParticipantIDs []string) (*domain.Bid, error) {
 	if len(excludeParticipantIDs) == 0 {
 		return r.FindWinner(auctionID)
@@ -115,12 +129,12 @@ func (r *BidRepository) FindWinnerExcluding(auctionID uuid.UUID, excludeParticip
 	err := r.db.Raw(`
 		SELECT id
 		FROM auction_bids
-		WHERE auction_id = ?
+		WHERE auction_id = ? AND `+countedBid+`
 		  AND participant_id::text NOT IN ?
 		  AND bid_value IN (
 		    SELECT bid_value
 		    FROM auction_bids
-		    WHERE auction_id = ?
+		    WHERE auction_id = ? AND `+countedBid+`
 		    GROUP BY bid_value
 		    HAVING COUNT(DISTINCT participant_id) = 1
 		  )
@@ -156,11 +170,11 @@ func (r *BidRepository) MarkWinner(auctionID uuid.UUID, winnerBidID uuid.UUID) e
 	err := r.db.Exec(`
 		UPDATE auction_bids
 		SET is_unique = TRUE
-		WHERE auction_id = ?
+		WHERE auction_id = ? AND `+countedBid+`
 		  AND bid_value IN (
 		      SELECT bid_value
 		      FROM auction_bids
-		      WHERE auction_id = ?
+		      WHERE auction_id = ? AND `+countedBid+`
 		      GROUP BY bid_value
 		      HAVING COUNT(DISTINCT participant_id) = 1
 		  )

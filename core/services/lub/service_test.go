@@ -179,6 +179,10 @@ func (m *mockBidRepo) ListByAuction(aid uuid.UUID, l, o int) ([]domain.Bid, int6
 	}
 	return nil, 0, nil
 }
+func (m *mockBidRepo) ListCountedByAuction(aid uuid.UUID, l int) ([]domain.Bid, error) {
+	bids, _, err := m.ListByAuction(aid, l, 0)
+	return bids, err
+}
 func (m *mockBidRepo) FindWinner(aid uuid.UUID) (*domain.Bid, error) {
 	if m.findWinnerFn != nil {
 		return m.findWinnerFn(aid)
