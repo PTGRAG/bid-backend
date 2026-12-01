@@ -41,8 +41,9 @@ func (r *AuctionRepository) GetByID(id uuid.UUID) (*domain.Auction, error) {
 
 func (r *AuctionRepository) Update(a *domain.Auction) error {
 	// free_entrance_claimed is owned by the payment ledger (atomic reserve/release). Saving a
-	// stale in-memory copy of it would silently corrupt the slot counter.
-	return r.db.Omit("free_entrance_claimed").Save(a).Error
+	// stale in-memory copy of it would silently corrupt the slot counter. cancelled_at is owned by
+	// the auctions_guard_cancelled trigger.
+	return r.db.Omit("free_entrance_claimed", "cancelled_at").Save(a).Error
 }
 
 func (r *AuctionRepository) UpdateStatus(id uuid.UUID, status domain.AuctionStatus) error {

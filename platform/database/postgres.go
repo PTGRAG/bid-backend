@@ -83,6 +83,36 @@ const feePaidAllowsZeroSQL = `DO $$ BEGIN
 	END IF;
 END $$;`
 
+// Once cancelled, always cancelled (see migrations/00021_cancelled_auctions_stay_cancelled.sql).
+// The trigger stamps cancelled_at the first time an auction is cancelled, never clears it, and
+// refuses to move a cancelled auction to any other status, including from a hand-written UPDATE.
+// A deliberate reopen needs `SET LOCAL carra.allow_uncancel = 'on'` in the same transaction.
+const auctionsGuardCancelledFnSQL = `CREATE OR REPLACE FUNCTION auctions_guard_cancelled() RETURNS trigger AS $fn$
+BEGIN
+	IF COALESCE(current_setting('carra.allow_uncancel', true), '') = 'on' THEN
+		RETURN NEW;
+	END IF;
+	IF OLD.cancelled_at IS NOT NULL THEN
+		NEW.cancelled_at := OLD.cancelled_at;
+	END IF;
+	IF NEW.status = 'cancelled' AND NEW.cancelled_at IS NULL THEN
+		NEW.cancelled_at := NOW();
+	END IF;
+	IF OLD.status = 'cancelled' AND NEW.status <> 'cancelled' THEN
+		RAISE EXCEPTION 'auction % is cancelled and cannot be set to %. Create a new auction instead.', OLD.id, NEW.status
+			USING ERRCODE = 'check_violation';
+	END IF;
+	RETURN NEW;
+END
+$fn$ LANGUAGE plpgsql`
+
+const auctionsGuardCancelledTriggerSQL = `DO $$ BEGIN
+	IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'trg_auctions_guard_cancelled') THEN
+		CREATE TRIGGER trg_auctions_guard_cancelled BEFORE UPDATE ON auctions
+			FOR EACH ROW EXECUTE FUNCTION auctions_guard_cancelled();
+	END IF;
+END $$;`
+
 // EnsureSafeSchema applies additive, idempotent column patches that production
 // needs even when full AutoMigrate is skipped.
 func EnsureSafeSchema(db *gorm.DB) {
@@ -129,6 +159,11 @@ func EnsureSafeSchema(db *gorm.DB) {
 		`CREATE UNIQUE INDEX IF NOT EXISTS ux_free_bid_grants_auction ON free_bid_grants (participant_id, auction_id) WHERE auction_id IS NOT NULL`,
 		`CREATE INDEX IF NOT EXISTS idx_free_bid_grants_participant ON free_bid_grants (participant_id, created_at DESC)`,
 		nearMissSettingsTableSQL,
+		// Cancelled auctions stay cancelled (backfill first so existing rows keep their real date).
+		`ALTER TABLE auctions ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ`,
+		`UPDATE auctions SET cancelled_at = updated_at WHERE status = 'cancelled' AND cancelled_at IS NULL`,
+		auctionsGuardCancelledFnSQL,
+		auctionsGuardCancelledTriggerSQL,
 		`UPDATE auctions
 		 SET image_urls = jsonb_build_array(image_url)
 		 WHERE (image_urls IS NULL OR image_urls = '[]'::jsonb)
