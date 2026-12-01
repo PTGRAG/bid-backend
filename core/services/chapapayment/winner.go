@@ -69,6 +69,27 @@ func (s *Service) CreateWinnerPendingPayment(ctx context.Context, txRef string, 
 	return nil
 }
 
+// winnerCheckoutReuse is how long a started winner checkout is handed out again instead of a new
+// one, so a winner who clicks Pay twice (two tabs, a slow page) cannot pay twice.
+const winnerCheckoutReuse = 30 * time.Minute
+
+// OpenWinnerCheckout returns the Chapa page and tx_ref of a winner checkout for offerID started in
+// the last 30 minutes and not settled yet, or ok=false.
+func (s *Service) OpenWinnerCheckout(ctx context.Context, offerID uuid.UUID) (checkoutURL, txRef string, ok bool) {
+	p, err := s.repo.GetOpenWinnerCheckout(ctx, offerID, time.Now().Add(-winnerCheckoutReuse))
+	if err != nil || p == nil {
+		return "", "", false
+	}
+	return p.CheckoutURL, p.TxRef, true
+}
+
+// RememberCheckoutURL stores the Chapa page of a checkout so it can be handed out again.
+func (s *Service) RememberCheckoutURL(ctx context.Context, txRef, checkoutURL string) {
+	if err := s.repo.SetCheckoutURL(ctx, txRef, checkoutURL); err != nil {
+		s.log.Warn("chapa_checkout_url_save_failed", "tx_ref", txRef, "error", err)
+	}
+}
+
 // HasPendingWinnerPayment implements lub.WinnerPaymentChecker: a winner checkout started in the
 // last couple of hours may still be completed at Chapa.
 func (s *Service) HasPendingWinnerPayment(ctx context.Context, offerID uuid.UUID) (bool, error) {
@@ -150,14 +171,27 @@ func (s *Service) fulfillWinner(ctx context.Context, p *domain.Payment) bool {
 		s.log.Warn("chapa_winner_payment_without_offer", "tx_ref", p.TxRef)
 		return false
 	}
-	if _, err := s.lubSvc.MarkWinnerOfferPaid(ctx, *p.WinnerOfferID, p.TxRef, p.Amount); err != nil {
+	accepted, err := s.lubSvc.MarkWinnerOfferPaid(ctx, *p.WinnerOfferID, p.TxRef, p.Amount)
+	if err != nil {
 		_ = s.repo.SetFulfillmentFailure(ctx, p.TxRef, err)
 		if errors.Is(err, domain.ErrNotFound) {
-			_ = s.repo.MarkProcessed(ctx, p.TxRef)
+			if p.UserID != nil && p.AuctionID != nil {
+				s.refundDue(ctx, p.TxRef, *p.UserID, *p.AuctionID, p.Amount, RefundDueWinNoLongerOpen, "the win this payment was for no longer exists", true)
+			} else {
+				_ = s.repo.MarkProcessed(ctx, p.TxRef)
+			}
 			return true
 		}
 		s.log.Error("chapa_winner_fulfill_failed", "tx_ref", p.TxRef, "error", err)
 		return false
+	}
+	if !accepted {
+		// The offer expired (prize passed on) or was already paid with another checkout. Staff
+		// were alerted by MarkWinnerOfferPaid; flag the payment so they can refund it.
+		if p.UserID != nil && p.AuctionID != nil {
+			s.refundDue(ctx, p.TxRef, *p.UserID, *p.AuctionID, p.Amount, RefundDueWinNoLongerOpen, "winner payment arrived after the offer closed or was a second payment", false)
+			return true
+		}
 	}
 	if err := s.repo.MarkProcessed(ctx, p.TxRef); err != nil {
 		s.log.Error("chapa_winner_mark_processed_failed", "tx_ref", p.TxRef, "error", err)

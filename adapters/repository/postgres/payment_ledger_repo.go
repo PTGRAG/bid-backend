@@ -21,11 +21,11 @@ func NewPaymentLedgerRepository(db *gorm.DB) *PaymentLedgerRepo {
 }
 
 const safePaymentSelect = `id, tx_ref, chapa_reference, user_id, auction_id, participation_id,
-	amount, bid_values, entrance_waived, free_bids_used, purpose, winner_offer_id, status, processed, retry_disabled, last_error, created_at, updated_at`
+	amount, bid_values, entrance_waived, free_bids_used, purpose, winner_offer_id, status, processed, retry_disabled, last_error, needs_refund, checkout_url, created_at, updated_at`
 
 // Qualified for JOINs (participant_users / auctions also have id, status, created_at, …).
 const safePaymentSelectQualified = `payments.id, payments.tx_ref, payments.chapa_reference, payments.user_id, payments.auction_id, payments.participation_id,
-	payments.amount, payments.bid_values, payments.entrance_waived, payments.free_bids_used, payments.purpose, payments.winner_offer_id, payments.status, payments.processed, payments.retry_disabled, payments.last_error, payments.created_at, payments.updated_at`
+	payments.amount, payments.bid_values, payments.entrance_waived, payments.free_bids_used, payments.purpose, payments.winner_offer_id, payments.status, payments.processed, payments.retry_disabled, payments.last_error, payments.needs_refund, payments.checkout_url, payments.created_at, payments.updated_at`
 
 const paymentStaffEnrichSelect = safePaymentSelectQualified + `,
 	participant_users.full_name AS participant_name,
@@ -130,6 +130,9 @@ func applyPaymentStaffFilters(q *gorm.DB, f ports.PaymentListFilter) *gorm.DB {
 		q = q.Where("payments.processed = ?", true)
 	case "false":
 		q = q.Where("payments.processed = ?", false)
+	}
+	if strings.TrimSpace(f.NeedsRefund) == "true" {
+		q = q.Where("payments.needs_refund = ? AND payments.status = ?", true, domain.PaymentStatusSuccess)
 	}
 	switch strings.TrimSpace(f.RetryDisabled) {
 	case "true":
@@ -264,6 +267,50 @@ func (r *PaymentLedgerRepo) MarkProcessed(ctx context.Context, txRef string) err
 		}).Error
 }
 
+// FlagForRefund records that a captured payment gave the customer nothing: it is finished (never
+// retried) and waits for a staff refund. reason is shown to staff.
+func (r *PaymentLedgerRepo) FlagForRefund(ctx context.Context, txRef string, reason string) error {
+	if len(reason) > domain.MaxPaymentLedgerErrorLen {
+		reason = reason[:domain.MaxPaymentLedgerErrorLen]
+	}
+	return r.db.WithContext(ctx).Model(&domain.Payment{}).
+		Where("tx_ref = ? AND status = ?", txRef, domain.PaymentStatusSuccess).
+		Updates(map[string]interface{}{
+			"needs_refund":   true,
+			"processed":      true,
+			"retry_disabled": true,
+			"last_error":     reason,
+			"updated_at":     time.Now(),
+		}).Error
+}
+
+// GetOpenWinnerCheckout returns the newest still-pending winner checkout for offerID created at
+// or after since that has a Chapa page to send the winner back to, or nil.
+func (r *PaymentLedgerRepo) GetOpenWinnerCheckout(ctx context.Context, offerID uuid.UUID, since time.Time) (*domain.Payment, error) {
+	var p domain.Payment
+	err := r.db.WithContext(ctx).Select(safePaymentSelect).
+		Where("winner_offer_id = ? AND purpose = ? AND status = ? AND created_at >= ? AND checkout_url <> ''",
+			offerID, domain.PaymentPurposeWinner, domain.PaymentStatusPending, since).
+		Order("created_at DESC").First(&p).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// SetCheckoutURL stores the Chapa page of a checkout.
+func (r *PaymentLedgerRepo) SetCheckoutURL(ctx context.Context, txRef string, checkoutURL string) error {
+	return r.db.WithContext(ctx).Model(&domain.Payment{}).
+		Where("tx_ref = ?", txRef).
+		Updates(map[string]interface{}{
+			"checkout_url": strings.TrimSpace(checkoutURL),
+			"updated_at":   time.Now(),
+		}).Error
+}
+
 func (r *PaymentLedgerRepo) SetChapaReference(ctx context.Context, txRef string, chapaReference string) error {
 	chapaReference = strings.TrimSpace(chapaReference)
 	if chapaReference == "" {
@@ -296,6 +343,7 @@ func (r *PaymentLedgerRepo) MarkRefunded(ctx context.Context, txRef string) erro
 				"status":         domain.PaymentStatusRefunded,
 				"processed":      true,
 				"retry_disabled": true,
+				"needs_refund":   false,
 				"last_error":     "",
 				"updated_at":     time.Now(),
 			}).Error; err != nil {

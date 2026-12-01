@@ -27,7 +27,14 @@ func (r *RefundRecordRepository) Create(record *domain.RefundRecord) error {
 		record.CreatedAt = now
 	}
 	record.UpdatedAt = now
-	return r.db.Create(record).Error
+	if err := r.db.Create(record).Error; err != nil {
+		if _, ok := pgUniqueViolation(err); ok {
+			// Another refund for this payment is already open (a double click).
+			return domain.NewAppError(409, "A refund for this payment is already in progress", domain.ErrConflict)
+		}
+		return err
+	}
+	return nil
 }
 
 func (r *RefundRecordRepository) GetByID(id interface{}) (*domain.RefundRecord, error) {

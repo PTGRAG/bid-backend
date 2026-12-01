@@ -13,6 +13,7 @@ type PaymentListFilter struct {
 	Status        string // empty = all
 	Processed     string // "", "true", "false"
 	RetryDisabled string // "", "true", "false"
+	NeedsRefund   string // "true" = only captured payments waiting for a staff refund
 	Search        string
 	Limit         int
 	Offset        int
@@ -56,6 +57,14 @@ type PaymentLedgerRepository interface {
 	// is still pending.
 	HasPendingForOffer(ctx context.Context, offerID uuid.UUID, since time.Time) (bool, error)
 	SetChapaReference(ctx context.Context, txRef string, chapaReference string) error
+	// FlagForRefund marks a successful payment that gave the customer nothing as finished and
+	// waiting for a staff refund (needs_refund); reason is shown to staff.
+	FlagForRefund(ctx context.Context, txRef string, reason string) error
+	// GetOpenWinnerCheckout returns the newest pending winner checkout for offerID created at or
+	// after since that still has its Chapa page, or nil.
+	GetOpenWinnerCheckout(ctx context.Context, offerID uuid.UUID, since time.Time) (*domain.Payment, error)
+	// SetCheckoutURL stores a checkout's Chapa page.
+	SetCheckoutURL(ctx context.Context, txRef string, checkoutURL string) error
 	SetLastError(ctx context.Context, txRef string, msg string) error
 	// SetFulfillmentFailure stores the error and disables automatic retry when the failure is final.
 	SetFulfillmentFailure(ctx context.Context, txRef string, err error) error

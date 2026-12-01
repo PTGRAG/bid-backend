@@ -36,6 +36,13 @@ type Payment struct {
 	Processed       bool       `gorm:"not null;default:false;index:idx_payments_unprocessed,priority:2"                        json:"processed"`
 	RetryDisabled   bool       `gorm:"not null;default:false;index:idx_payments_unprocessed,priority:3"                        json:"retryDisabled"`
 	LastError       string     `gorm:"type:text"                                                                               json:"lastError,omitempty"`
+	// NeedsRefund marks a captured payment that gave the customer nothing (ticket paid after the
+	// auction closed, a winner payment that arrived late or twice). Staff refund it from the
+	// payments list; it is never retried.
+	NeedsRefund     bool       `gorm:"not null;default:false"                                                                  json:"needsRefund"`
+	// CheckoutURL is the Chapa page of a winner checkout, reused while it is still open so a
+	// winner who clicks Pay twice does not end up paying twice.
+	CheckoutURL     string     `gorm:"type:text;not null;default:''"                                                           json:"-"`
 	CreatedAt       time.Time  `json:"createdAt"`
 	UpdatedAt       time.Time  `gorm:"index:idx_payments_updated_at"                                                           json:"updatedAt"`
 

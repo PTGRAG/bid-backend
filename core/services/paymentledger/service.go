@@ -74,8 +74,8 @@ func (s *Service) Refund(ctx context.Context, txRef string, actorID uuid.UUID, r
 	if p.Status == domain.PaymentStatusRefunded {
 		return domain.ErrConflict
 	}
-	if p.Processed {
-		return domain.NewAppError(422, "payment is already fulfilled; refund is only for unprocessed rows", nil)
+	if p.Processed && !p.NeedsRefund {
+		return domain.NewAppError(422, "payment is already fulfilled; refund is only for unprocessed rows or rows marked needs refund", nil)
 	}
 	if p.Status != domain.PaymentStatusSuccess && p.Status != domain.PaymentStatusFailed {
 		return domain.NewAppError(422, "only successful or failed Chapa payments can be refunded", nil)
@@ -99,6 +99,12 @@ func (s *Service) Refund(ctx context.Context, txRef string, actorID uuid.UUID, r
 		}
 	}
 
+	// A payment flagged "needs refund" gave nothing (no ticket, or a winner payment that came too
+	// late or twice), and a winner payment is not a ticket: neither may touch the customer's
+	// ticket on the auction, which other payments paid for.
+	if p.NeedsRefund || p.Purpose == domain.PaymentPurposeWinner {
+		return s.refundPaymentOnly(ctx, p, actorID, reason, snap)
+	}
 	part, _ := s.lubSvc.GetParticipation(*p.AuctionID, p.UserID.String())
 	if part != nil && part.Status == domain.ParticipationStatusActive {
 		return s.initiateParticipationRefund(ctx, p, part, actorID, reason, snap)
@@ -285,7 +291,7 @@ func RefundEligible(p *domain.PaymentStaffView) bool {
 	if p.Status == domain.PaymentStatusRefunded {
 		return false
 	}
-	if p.Processed {
+	if p.Processed && !p.NeedsRefund {
 		return false
 	}
 	if p.Status != domain.PaymentStatusSuccess {
