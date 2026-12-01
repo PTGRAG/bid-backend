@@ -435,6 +435,8 @@ func buildJobServices(db *gorm.DB, cfg *env.Config) (*jobServices, error) {
 	lubSvc.SetAdminNotifier(tgPoster)
 	lubSvc.SetWinnerPaymentChecker(chapaSvc)
 	lubSvc.SetContactLookup(notifSvc)
+	// Same as the API: without it, a winner paid through the background jobs gets no near-miss credit.
+	lubSvc.SetFreeBids(postgres.NewFreeBidRepository(db))
 	return &jobServices{lub: lubSvc, chapa: chapaSvc}, nil
 }
 
