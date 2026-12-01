@@ -37,6 +37,7 @@ func drawnAuction(t *testing.T, s *testutil.Stack, bids [][]float64) (*domain.Au
 			testutil.SeedBid(t, s.PG, a.ID, ids[i], m(v))
 		}
 	}
+	endBidding(t, s, a.ID)
 	if _, err := s.LUB.ExecuteDraw(context.Background(), a.ID, "test", uuid.Nil); err != nil {
 		t.Fatalf("ExecuteDraw: %v", err)
 	}

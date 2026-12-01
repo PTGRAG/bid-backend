@@ -255,7 +255,7 @@ func TestExecuteDraw_NoWinner(t *testing.T) {
 func TestExecuteDraw_WithWinner(t *testing.T) {
 	aid := uuid.New()
 	participant := "user-1"
-	closeAt := time.Now().Add(time.Hour)
+	closeAt := time.Now().Add(-time.Minute)
 	ar := &mockAuctionRepo{
 		getFn: func(id uuid.UUID) (*domain.Auction, error) {
 			return &domain.Auction{ID: id, Status: domain.AuctionStatusActive, CloseAt: &closeAt}, nil

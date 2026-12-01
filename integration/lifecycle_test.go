@@ -53,6 +53,9 @@ func TestLUB_Lifecycle_HappyPath(t *testing.T) {
 		t.Fatal("bid ID should be set")
 	}
 
+	if err := s.LUB.CloseAuction(ctx, auction.ID, uuid.New()); err != nil {
+		t.Fatalf("CloseAuction: %v", err)
+	}
 	drawResult, err := s.LUB.ExecuteDraw(ctx, auction.ID, "manual", uuid.New())
 	if err != nil {
 		t.Fatalf("ExecuteDraw: %v", err)
@@ -118,6 +121,9 @@ func TestLUB_Lifecycle_NoUniqueBid(t *testing.T) {
 		t.Fatalf("PlaceBid 2: %v", err)
 	}
 
+	if err := s.LUB.CloseAuction(ctx, auction.ID, uuid.New()); err != nil {
+		t.Fatalf("CloseAuction: %v", err)
+	}
 	drawResult, err := s.LUB.ExecuteDraw(ctx, auction.ID, "manual", uuid.New())
 	if err != nil {
 		t.Fatalf("ExecuteDraw: %v", err)
